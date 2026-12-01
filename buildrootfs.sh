@@ -19,11 +19,12 @@ PXVDI_BASE_PACKAGES="jq udiskie chrony console-setup zstd gzip bash-completion l
   fcitx5 fcitx5-chinese-addons fcitx5-frontend-all fcitx5-config-qt \
   fcitx5-mozc fcitx5-anthy im-config"
 
+# kernel_meta：ISO 模式安装的 pxvdi 内核元包；已发布 6.18（pxvdi-kernel）的架构改用 6.18
 case "$arch" in
-  arm64)    grub_prefix="arm64";        grub_file="BOOTAA64.EFI" ;;
-  amd64)    grub_prefix="x86_64";       grub_file="BOOTX64.EFI";       grub_bin="grub-pc-bin grub-efi-ia32-bin" ;;
-  loong64)  grub_prefix="loongarch64";  grub_file="BOOTLOONGARCH64.EFI" ;;
-  riscv64)  grub_prefix="riscv64";      grub_file="BOOTRISCV64.EFI" ;;
+  arm64)    grub_prefix="arm64";        grub_file="BOOTAA64.EFI";        kernel_meta="linux-image-6.6-pxvdi" ;;
+  amd64)    grub_prefix="x86_64";       grub_file="BOOTX64.EFI";         kernel_meta="linux-image-6.18-pxvdi"; grub_bin="grub-pc-bin grub-efi-ia32-bin" ;;
+  loong64)  grub_prefix="loongarch64";  grub_file="BOOTLOONGARCH64.EFI"; kernel_meta="linux-image-6.6-pxvdi" ;;
+  riscv64)  grub_prefix="riscv64";      grub_file="BOOTRISCV64.EFI";     kernel_meta="linux-image-6.6-pxvdi" ;;
 esac
 
 
@@ -52,7 +53,7 @@ debian_start(){
   echo "create debian base"
   if [ "$arch" == "loong64" ]; then
     debootstrap --variant=buildd --no-check-gpg --arch=$arch sid $targetdir https://mirrors.lierfang.com/debian-ports/$release
-    echo "deb [trusted=yes check-valid-until=no] https://mirrors.lierfang.com/debian-ports/$release sid main" > /etc/apt/sources.list
+    echo "deb [trusted=yes check-valid-until=no] https://mirrors.lierfang.com/debian-ports/$release sid main" > $targetdir/etc/apt/sources.list
     echo 'APT { Get { AllowUnauthenticated "1"; }; };' > $targetdir/etc/apt/apt.conf.d/99allow_unauth
   else
     debootstrap --arch=$arch $release $targetdir https://mirrors.ustc.edu.cn/debian/
@@ -131,7 +132,7 @@ pxvdi_deb(){
   local _pxvdi_pkgs="pxvdi-thin-client pxvdistream freerdp3-x11 freerdp3-sdl freerdp3-wayland pxvdi-theme moonlight-qt"
   # ISO 模式额外需要自定义内核和安装器
   if [ "$MODE" != "armbian" ]; then
-    _pxvdi_pkgs="$_pxvdi_pkgs linux-image-6.6-pxvdi  pxvdi-boot-initramfs-tools pxvdi-installer"
+    _pxvdi_pkgs="$_pxvdi_pkgs $kernel_meta pxvdi-boot-initramfs-tools pxvdi-installer"
   else
     # Armbian ARM 版本统一安装 v4l2 stateless 硬解 VAAPI 驱动
     _pxvdi_pkgs="$_pxvdi_pkgs v4l2-request-vaapi-driver"
@@ -151,6 +152,17 @@ pxvdi_deb(){
 
   run_in_target apt-get update || true
   DEBIAN_FRONTEND=noninteractive run_in_target apt-get install -y $_pxvdi_pkgs || errlog "apt install pxvdi failed"
+
+  # amd64 ISO：NVIDIA 580 预编译模块 + 用户态（pxvdi-kernel 构建），nvidia-vaapi-driver
+  # 需要 >= 0.0.14（驱动 >= 575 的 modifier 修复），trixie 主仓库只有 0.0.13，取 backports
+  if [ "$MODE" != "armbian" ] && [ "$arch" == "amd64" ]; then
+    echo "deb https://mirrors.ustc.edu.cn/debian/ ${release}-backports main" > $targetdir/etc/apt/sources.list.d/backports.list
+    run_in_target apt-get update || errlog "apt update backports failed"
+    DEBIAN_FRONTEND=noninteractive run_in_target apt-get install -y \
+        ${kernel_meta/linux-image/nvidia-kernel} pxvdi-nvidia-driver || errlog "apt install nvidia failed"
+    DEBIAN_FRONTEND=noninteractive run_in_target apt-get install -y -t ${release}-backports \
+        nvidia-vaapi-driver || errlog "apt install nvidia-vaapi-driver failed"
+  fi
 
   run_in_target pxvdistream install || true
   run_in_target systemctl enable pxvdistream || true
